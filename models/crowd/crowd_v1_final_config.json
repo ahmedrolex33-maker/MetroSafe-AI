@@ -1,0 +1,9 @@
+{
+  "module": "CROWD_ANALYTICS",
+  "version": "V1.0_FINAL",
+  "status": "FROZEN / READY",
+  "architecture": "Shared Person Detection (yolo11s.pt) + ByteTrack + Vector Tripwire + Hysteresis + Occupancy State + Spatial Heatmap",
+  "config_file": "/content/drive/MyDrive/MetroSafe/models/crowd/camera_crowd_config.json",
+  "sha256": "50de2d639624181800d3b3701406ba3485b8da79be01e69591af2c5ab3f42911",
+  "frozen_at": "2026-11-25 23:37:18"
+}

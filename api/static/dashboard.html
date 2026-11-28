@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MetroSafe AI — Live Operations Dashboard</title>
+  <style>
+    :root { --bg: #0b1120; --card: #111827; --border: #1f2937; --accent: #38bdf8; --danger: #ef4444; --warn: #f59e0b; --ok: #22c55e; --text: #f3f4f6; --muted: #9ca3af; }
+    * { box-sizing: border-box; font-family: "Segoe UI", Tahoma, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; }
+    .badge { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #1e293b; border: 1px solid var(--border); }
+    .badge.ok { color: var(--ok); border-color: #14532d; }
+    .badge.err { color: var(--danger); border-color: #7f1d1d; }
+    .grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 20px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    h2 { margin-top: 0; font-size: 18px; color: var(--accent); }
+    label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
+    input, select, button { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 14px; }
+    button { background: #0284c7; border: none; font-weight: 700; cursor: pointer; margin-top: 14px; }
+    button:hover { background: #0369a1; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .alert-item { border: 1px solid var(--border); border-right: 4px solid var(--warn); background: #0f172a; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .alert-item.critical { border-right-color: var(--danger); }
+    .alert-meta { font-size: 12px; color: var(--muted); margin-top: 6px; display: flex; gap: 12px; flex-wrap: wrap; }
+    .snap { width: 100%; max-height: 220px; object-fit: cover; border-radius: 8px; margin-top: 10px; border: 1px solid var(--border); }
+    a { color: var(--accent); text-decoration: none; }
+    pre { background: #020617; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; direction: ltr; text-align: left; max-height: 260px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1 style="margin:0;font-size:22px;">MetroSafe AI — غرفة العمليات المباشرة (V2.2)</h1>
+        <div style="color:var(--muted);font-size:13px;">6 Frozen Modules • Shared Perception • FastAPI + WebSockets</div>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <span id="healthBadge" class="badge">جاري فحص المحرك...</span>
+        <span id="wsBadge" class="badge">WebSocket: جاري الاتصال...</span>
+        <a href="/docs" target="_blank" class="badge" style="color:var(--accent);">Swagger Docs ↗</a>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <h2>اختبار تحليل فيديو أو صورة</h2>
+        <label>نوع الملف</label>
+        <select id="inputType">
+          <option value="video">فيديو (6 موديلات معاً)</option>
+          <option value="image">صورة (Fire & Smoke V3)</option>
+        </select>
+
+        <label>معرّف الكاميرا (camera_id)</label>
+        <input id="cameraId" value="CAM_METRO_MAIN_01" />
+
+        <label>اختر الملف</label>
+        <input id="mediaFile" type="file" accept="video/*,image/*" />
+
+        <label style="display:flex;align-items:center;gap:8px;margin-top:12px;">
+          <input id="saveVideos" type="checkbox" checked style="width:auto;" />
+          <span>حفظ فيديوهات الدليل المشروحة (MP4) — ألغِ التحديد للوضع السريع</span>
+        </label>
+
+        <button id="runBtn" onclick="runAnalysis()">بدء التحليل عبر FastAPI</button>
+        <div id="statusText" style="margin-top:10px;font-size:13px;color:var(--muted);"></div>
+        <pre id="rawJson" style="display:none;"></pre>
+      </div>
+
+      <div class="card">
+        <h2>التنبيهات الفورية (Real-Time WebSocket Feed)</h2>
+        <div id="alertsList" style="color:var(--muted);font-size:14px;">لا توجد تنبيهات بعد — بانتظار الأحداث...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function checkHealth() {
+      try {
+        const r = await fetch("/api/v1/health");
+        const d = await r.json();
+        const el = document.getElementById("healthBadge");
+        el.textContent = d.status === "READY" ? `AI READY (${d.device})` : `AI: ${d.status}`;
+        el.className = "badge " + (d.status === "READY" ? "ok" : "err");
+      } catch (e) {
+        document.getElementById("healthBadge").textContent = "API Offline";
+      }
+    }
+
+    function renderAlert(ev, prepend = true) {
+      const box = document.getElementById("alertsList");
+      if (box.textContent.includes("لا توجد تنبيهات")) box.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "alert-item " + (ev.severity === "critical" ? "critical" : "");
+      const imgHtml = ev.evidence_image_url ? `<img class="snap" src="${ev.evidence_image_url}" alt="Evidence Snapshot" />` : "";
+      const clipHtml = ev.evidence_clip_url ? `<a href="${ev.evidence_clip_url}" target="_blank">مشاهدة فيديو الدليل MP4 ↗</a>` : "";
+      div.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>🚨 ${ev.event_type} (${(ev.severity || "").toUpperCase()})</strong>
+          <span style="font-size:12px;color:var(--accent);">${ev.camera_id}</span>
+        </div>
+        <div style="margin-top:6px;font-size:14px;">${ev.message}</div>
+        <div class="alert-meta">
+          <span>الثقة: ${ev.confidence ?? "-"}</span>
+          <span>الثانية: ${ev.timestamp_sec ?? "-"}s</span>
+          <span>ID: ${ev.event_id}</span>
+          ${clipHtml}
+        </div>
+        ${imgHtml}
+      `;
+      if (prepend) box.prepend(div); else box.appendChild(div);
+    }
+
+    async function loadRecentEvents() {
+      try {
+        const r = await fetch("/api/v1/events?limit=10");
+        const d = await r.json();
+        if (d.items && d.items.length) {
+          document.getElementById("alertsList").innerHTML = "";
+          d.items.forEach(ev => renderAlert(ev, false));
+        }
+      } catch (e) {}
+    }
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws/alerts`);
+      const badge = document.getElementById("wsBadge");
+      ws.onopen = () => { badge.textContent = "WebSocket: متصل 🟢"; badge.className = "badge ok"; };
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "alert" && msg.event) renderAlert(msg.event, true);
+      };
+      ws.onclose = () => {
+        badge.textContent = "WebSocket: إعادة اتصال...";
+        badge.className = "badge err";
+        setTimeout(connectWS, 3000);
+      };
+    }
+
+    async function runAnalysis() {
+      const fileInput = document.getElementById("mediaFile");
+      if (!fileInput.files.length) { alert("اختر ملف فيديو أو صورة أولاً."); return; }
+      const type = document.getElementById("inputType").value;
+      const btn = document.getElementById("runBtn");
+      const status = document.getElementById("statusText");
+      const raw = document.getElementById("rawJson");
+
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      fd.append("camera_id", document.getElementById("cameraId").value || "CAM_METRO_MAIN_01");
+      if (type === "video") fd.append("save_videos", document.getElementById("saveVideos").checked);
+
+      btn.disabled = true;
+      status.textContent = "جاري التحليل عبر MetroSafeUnifiedRuntime...";
+      try {
+        const r = await fetch(`/api/v1/analyze/${type}`, { method: "POST", body: fd });
+        const data = await r.json();
+        status.textContent = r.ok
+          ? `تم التحليل في ${data.processing_time_sec}s — إجمالي الأحداث: ${data.total_events}`
+          : `خطأ: ${data.detail || r.status}`;
+        raw.style.display = "block";
+        raw.textContent = JSON.stringify(data, null, 2);
+      } catch (e) {
+        status.textContent = "تعذر الاتصال بالخادم: " + e;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    checkHealth();
+    loadRecentEvents();
+    connectWS();
+  </script>
+</body>
+</html>

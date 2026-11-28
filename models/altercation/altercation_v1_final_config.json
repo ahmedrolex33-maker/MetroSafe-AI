@@ -1,0 +1,14 @@
+{
+  "module": "PHYSICAL_ALTERCATION",
+  "version": "V1.0_FINAL",
+  "status": "FROZEN / READY",
+  "architecture": "Hybrid YOLO11n-Pose + ByteTrack Proximity Gate + R(2+1)D-18 Spatiotemporal Action Head + 2-Clip Temporal Persistence",
+  "operating_point": {
+    "action_prob_thresh": 0.5,
+    "prox_diag_ratio": 0.12,
+    "confirm_clips": 2
+  },
+  "action_head_file": "/content/drive/MyDrive/MetroSafe/models/altercation/altercation_r2plus1d_head_v1.pkl",
+  "sha256": "eae043d891d3fd3073efb33142e9148fd37b3ed70ec093eaf111d385895aed19",
+  "frozen_at": "2026-11-26 00:31:54"
+}

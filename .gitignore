@@ -1,0 +1,62 @@
+# ============================================================
+# MetroSafe AI — Clean Production .gitignore
+# ============================================================
+
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# Secrets & Local Environment
+.env
+.env.local
+
+# Heavy Datasets, Training Runs, Archives & Runtime Outputs
+data/
+runs/
+outputs/
+archive/
+evaluation/*.mp4
+evaluation/*.avi
+
+# Media & Database Runtime Artifacts
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.db
+*.sqlite3
+
+# Auto-downloaded Base YOLO Weights in Project Root (Ultralytics fetches automatically)
+/yolo11s.pt
+/yolo11n-pose.pt
+/yolov8*.pt
+
+# Keep Official Frozen Models & Configs inside models/
+!models/
+!models/**
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.ipynb_checkpoints/
+
+# MetroSafe Runtime & Local Datasets
+*.zip
+Abandoned Luggage/
+AnomalyHarassment/
+CrowdAnalytics/
+Fall  Possible Fainting/
+Fire & Smoke/
+PhysicalAltercation/
+MetroSafe_All_Notebooks_Audited_V2/

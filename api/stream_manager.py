@@ -54,6 +54,8 @@ class CameraStreamWorker:
         self.events_detected = 0
         self.last_error: Optional[str] = None
         self.status = "starting"
+        self._last_event_ts: Dict[str, float] = {}
+        self.alert_cooldown_sec: float = 15.0
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run_loop, name=f"stream-{self.camera_id}", daemon=True)
@@ -120,7 +122,14 @@ class CameraStreamWorker:
                         modules=self.modules,
                     )
                     self.chunks_processed += 1
-                    events = res.get("events", [])
+                    raw_events = res.get("events", [])
+                    now_ts = time.monotonic()
+                    events = []
+                    for ev in raw_events:
+                        ev_key = str(ev.get("event_type", "UNKNOWN"))
+                        if (now_ts - self._last_event_ts.get(ev_key, -1e9)) >= self.alert_cooldown_sec:
+                            self._last_event_ts[ev_key] = now_ts
+                            events.append(ev)
                     if events:
                         self.events_detected += len(events)
                         self.db.save_events(events, job_id=res.get("job_id"))

@@ -40,12 +40,26 @@ FINAL_CONFIG_FILE = FINAL_MODEL_DIR / "fire_smoke_v3_config.txt"
 CLASS_NAMES = {0: "smoke", 1: "fire"}
 IMG_SIZE = 640
 
-FINAL_CONFIDENCE = 0.274
-DEFAULT_CONFIRM_SECONDS = 1.0
+FINAL_CONFIDENCE = 0.45
+FIRE_CONFIDENCE = 0.45
+SMOKE_CONFIDENCE = 0.50
+SMOKE_MOTION_THRESH = 2.8
+DEFAULT_CONFIRM_SECONDS = 2.5
 DEFAULT_MAX_GAP_FRAMES = 3
 
 DEVICE = 0 if torch.cuda.is_available() else "cpu"
 
+
+
+def _compute_roi_motion(prev_gray, curr_gray, box) -> float:
+    if prev_gray is None:
+        return 0.0
+    h, w = curr_gray.shape[:2]
+    x1 = max(0, min(w - 1, int(box[0])))
+    y1 = max(0, min(h - 1, int(box[1])))
+    x2 = max(x1 + 1, min(w, int(box[2])))
+    y2 = max(y1 + 1, min(h, int(box[3])))
+    return float(cv2.absdiff(prev_gray[y1:y2, x1:x2], curr_gray[y1:y2, x1:x2]).mean())
 
 def _safe_fps(cap: cv2.VideoCapture, default: float = 25.0) -> float:
     """Safely extract FPS guarding against 0, NaN, Inf, None, or out-of-range metadata."""

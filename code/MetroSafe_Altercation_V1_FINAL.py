@@ -57,7 +57,7 @@ def box_edge_distance(b1, b2) -> float:
 
 class AltercationDetectorV1_6:
     """Hybrid Pose-Proximity Interaction Gate + R(2+1)D-18 Spatiotemporal Action Classifier."""
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(
         self,
@@ -65,8 +65,8 @@ class AltercationDetectorV1_6:
         pose_weights: str = "yolo11n-pose.pt",
         action_head_path: Optional[str] = None,
         prox_diag_ratio: float = 0.12,
-        action_prob_thresh: float = 0.50,
-        confirm_clips: int = 2,
+        action_prob_thresh: float = 0.62,
+        confirm_clips: int = 3,
         shared_model: Optional[YOLO] = None,
     ):
         self.camera_id = camera_id
@@ -146,10 +146,16 @@ class AltercationDetectorV1_6:
 
                 res = self.pose_model.track(
                     frame, persist=True, tracker="bytetrack.yaml",
-                    classes=[0], conf=0.25, imgsz=640, device=self.yolo_device, verbose=False
+                    classes=[0], conf=0.50, imgsz=640, device=self.yolo_device, verbose=False
                 )[0]
 
-                boxes = res.boxes.xyxy.cpu().numpy() if (res.boxes is not None and len(res.boxes) > 0) else np.empty((0, 4))
+                raw_boxes = res.boxes.xyxy.cpu().numpy() if (res.boxes is not None and len(res.boxes) > 0) else np.empty((0, 4))
+                frame_area = max(1.0, float(w * h))
+                valid_boxes = [
+                    b for b in raw_boxes
+                    if (b[3] - b[1]) >= 60.0 and ((b[2] - b[0]) * (b[3] - b[1])) / frame_area >= 0.015
+                ]
+                boxes = np.array(valid_boxes, dtype=np.float32) if valid_boxes else np.empty((0, 4))
                 close_pair = False
                 for i in range(len(boxes)):
                     for j in range(i + 1, len(boxes)):
@@ -165,7 +171,7 @@ class AltercationDetectorV1_6:
                 if len(frame_buf) == clip_len:
                     if frames_since_score >= stride:
                         frames_since_score = 0
-                        if (sum(prox_buf) / float(clip_len)) >= 0.25:
+                        if (sum(prox_buf) / float(clip_len)) >= 0.50:
                             current_prob = self._score_clip(list(frame_buf))
                         else:
                             current_prob = 0.0
@@ -251,10 +257,10 @@ class AltercationDetectorV1_6:
 
 class AltercationDetector:
     """Frozen V1.0 FINAL Runtime Interface for MetroSafe Unified Event Schema."""
-    VERSION = "V1.0_FINAL"
-    FINAL_PROB_THRESH = 0.50
+    VERSION = "V3.0_HIGH_PRECISION"
+    FINAL_PROB_THRESH = 0.62
     FINAL_PROX_RATIO = 0.12
-    FINAL_CONFIRM_CLIPS = 2
+    FINAL_CONFIRM_CLIPS = 3
 
     def __init__(
         self,
@@ -273,9 +279,9 @@ class AltercationDetector:
             try:
                 cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
                 op = cfg.get("operating_point", {})
-                prob_thresh = float(op.get("action_prob_thresh", prob_thresh))
+                prob_thresh = max(self.FINAL_PROB_THRESH, float(op.get("action_prob_thresh", prob_thresh)))
                 prox_ratio = float(op.get("prox_diag_ratio", prox_ratio))
-                confirm_clips = int(op.get("confirm_clips", confirm_clips))
+                confirm_clips = max(self.FINAL_CONFIRM_CLIPS, int(op.get("confirm_clips", confirm_clips)))
             except Exception:
                 pass
 

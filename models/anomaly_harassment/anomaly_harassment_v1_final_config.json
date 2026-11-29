@@ -4,10 +4,11 @@
   "status": "FROZEN",
   "backbone": "yolo11n-pose.pt",
   "norm_dist_thresh": 0.85,
-  "proximity_confirm_sec": 2.5,
-  "loitering_sec": 10.0,
+  "proximity_confirm_sec": 3.5,
+  "loitering_sec": 60.0,
   "max_gap_frames": 4,
   "max_crowd_for_proximity": 12,
-  "anomaly_score_thresh": 0.62,
-  "human_in_the_loop": true
+  "anomaly_score_thresh": 0.72,
+  "human_in_the_loop": true,
+  "person_conf": 0.5
 }

@@ -374,7 +374,7 @@ def run_abandoned_luggage_v1_7(
 class AbandonedLuggageDetector:
     """Frozen V1.0 FINAL Runtime Interface for MetroSafe Unified Event Schema."""
 
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(
         self,

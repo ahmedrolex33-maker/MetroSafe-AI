@@ -48,7 +48,7 @@ def _reset_ultralytics_tracker(model: YOLO) -> None:
 
 class CrowdAnalyticsV1_1:
     """Unified Shared-Tracking Crowd Engine (Vector Tripwire + Hysteresis + Occupancy + Overcapacity + Heatmap)."""
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(self, cam_config: dict, model_weights: str = "yolo11s.pt", shared_model: Optional[YOLO] = None):
         self.cfg = dict(cam_config or {})
@@ -88,7 +88,7 @@ class CrowdAnalyticsV1_1:
         p2 = np.array([p2_norm[0] * w, p2_norm[1] * h], dtype=np.float32)
 
         in_sign = int(self.cfg.get("in_side_sign", 1))
-        hyst_px = float(self.cfg.get("hysteresis_px", 12.0))
+        hyst_px = max(35.0, float(self.cfg.get("hysteresis_px", 35.0)))
         cooldown_frames = max(1, int(round(float(self.cfg.get("reentry_cooldown_sec", 3.0)) * fps)))
 
         max_cap = max(1, int(self.cfg.get("max_carriage_capacity", 280)))
@@ -130,18 +130,25 @@ class CrowdAnalyticsV1_1:
 
                 results = self.model.track(
                     frame, persist=True, tracker="bytetrack.yaml",
-                    classes=[PERSON_CLASS], conf=0.28, imgsz=640, device=self.device, verbose=False
+                    classes=[PERSON_CLASS], conf=0.50, imgsz=640, device=self.device, verbose=False
                 )
 
                 heatmap_acc *= decay
                 visible_now = 0
 
                 if results and results[0].boxes is not None and len(results[0].boxes) > 0:
-                    boxes_all = results[0].boxes.xyxy.cpu().numpy()
+                    raw_boxes = results[0].boxes.xyxy.cpu().numpy()
+                    frame_area = max(1.0, float(w * h))
+                    keep = [
+                        i for i, b in enumerate(raw_boxes)
+                        if (b[3] - b[1]) >= 60.0 and ((b[2] - b[0]) * (b[3] - b[1])) / frame_area >= 0.015
+                    ]
+                    boxes_all = raw_boxes[keep] if keep else np.empty((0, 4))
                     visible_now = len(boxes_all)
 
-                    if results[0].boxes.id is not None:
-                        ids = results[0].boxes.id.cpu().numpy().astype(int)
+                    if results[0].boxes.id is not None and len(keep) > 0:
+                        raw_ids = results[0].boxes.id.cpu().numpy().astype(int)
+                        ids = raw_ids[keep]
                         for box, tid in zip(boxes_all, ids):
                             last_seen_frame[tid] = frame_idx
                             foot_pt = np.array([0.5 * (box[0] + box[2]), box[3]], dtype=np.float32)
@@ -287,7 +294,7 @@ class CrowdAnalyticsV1_1:
 
 class CrowdAnalyticsEngine:
     """Frozen V1.0 FINAL Shared-Tracking Crowd Engine for MetroSafe Unified Event Schema."""
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(
         self,

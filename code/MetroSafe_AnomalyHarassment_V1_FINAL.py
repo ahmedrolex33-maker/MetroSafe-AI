@@ -87,7 +87,7 @@ class AnomalyHarassmentStateV1_0:
     Causal Spatiotemporal State Machine for Harassment & Behavioral Anomaly Detection.
     Evaluates pairwise interactions and single-person erratic behavior over sliding time windows.
     """
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     # COCO-17 Keypoint indices
     L_SHOULDER, R_SHOULDER = 5, 6
@@ -98,11 +98,11 @@ class AnomalyHarassmentStateV1_0:
         self,
         fps: float,
         norm_dist_thresh: float = 0.85,
-        proximity_confirm_sec: float = 2.5,
-        loitering_sec: float = 10.0,
+        proximity_confirm_sec: float = 3.5,
+        loitering_sec: float = 60.0,
         max_gap_frames: int = 4,
         max_crowd_for_proximity: int = 12,
-        anomaly_score_thresh: float = 0.62,
+        anomaly_score_thresh: float = 0.72,
     ):
         self.fps = max(1.0, float(fps))
         self.norm_dist_thresh = float(norm_dist_thresh)
@@ -184,14 +184,19 @@ class AnomalyHarassmentStateV1_0:
         return feat
 
     def _compute_heading_reversals(self, tid: int) -> int:
-        hist = self.person_hist[tid]
-        if len(hist) < 12:
+        """Compute genuine horizontal pacing reversals using 0.5s stride to ignore YOLO bbox jitter."""
+        hist = list(self.person_hist[tid])
+        step = max(5, int(round(0.5 * self.fps)))
+        if len(hist) < step * 3:
             return 0
+        window = hist[-int(round(10.0 * self.fps)):]
+        sampled = window[::step]
         reversals = 0
         prev_dx = 0.0
-        for item in list(hist)[-int(round(8.0 * self.fps)):]:
-            dx = float(item["vel"][0])
-            if abs(dx) > 0.008:
+        for i in range(1, len(sampled)):
+            bh = max(1.0, float(sampled[i]["bh"]))
+            dx = float(sampled[i]["cx"] - sampled[i - 1]["cx"]) / bh
+            if abs(dx) > 0.06:  # Must move >6% of body height in 0.5s (eliminates seated/standing jitter)
                 if prev_dx != 0.0 and (dx * prev_dx) < 0:
                     reversals += 1
                 prev_dx = dx
@@ -366,7 +371,7 @@ class AnomalyHarassmentDetector:
     Unified MetroSafe Runtime Class for Harassment & Behavioral Anomaly Detection (V1.0 FINAL).
     Produces annotated MP4, frame-level CSV, standalone module JSON, and Unified Event Schema events.
     """
-    VERSION = "V1.0_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(
         self,
@@ -381,12 +386,12 @@ class AnomalyHarassmentDetector:
         cfg_file = Path(config_path) if config_path else (PROJECT_ROOT / "models/anomaly_harassment/anomaly_harassment_v1_final_config.json")
         self.config: Dict[str, Any] = {
             "norm_dist_thresh": 0.85,
-            "proximity_confirm_sec": 2.5,
-            "loitering_sec": 10.0,
+            "proximity_confirm_sec": 3.5,
+            "loitering_sec": 60.0,
             "max_gap_frames": 4,
             "max_crowd_for_proximity": 12,
-            "anomaly_score_thresh": 0.62,
-            "person_conf": 0.30,
+            "anomaly_score_thresh": 0.72,
+            "person_conf": 0.50,
             "imgsz": 640,
         }
         if cfg_file.exists():
@@ -460,10 +465,23 @@ class AnomalyHarassmentDetector:
                 )[0]
 
                 if res.boxes is not None and len(res.boxes) > 0:
-                    boxes = res.boxes.xyxy.cpu().numpy()
-                    ids = res.boxes.id.cpu().numpy().astype(int).tolist() if res.boxes.id is not None else list(range(len(boxes)))
-                    kxy_all = res.keypoints.xy.cpu().numpy() if res.keypoints is not None else [None] * len(ids)
-                    kcf_all = res.keypoints.conf.cpu().numpy() if res.keypoints is not None else [None] * len(ids)
+                    raw_boxes = res.boxes.xyxy.cpu().numpy()
+                    raw_ids = (
+                        res.boxes.id.cpu().numpy().astype(int).tolist()
+                        if res.boxes.id is not None
+                        else list(range(len(raw_boxes)))
+                    )
+                    raw_kxy = list(res.keypoints.xy.cpu().numpy()) if res.keypoints is not None else [None] * len(raw_ids)
+                    raw_kcf = list(res.keypoints.conf.cpu().numpy()) if res.keypoints is not None else [None] * len(raw_ids)
+                    frame_area = max(1.0, float(w * h))
+                    keep = [
+                        i for i, b in enumerate(raw_boxes)
+                        if (b[3] - b[1]) >= 60.0 and ((b[2] - b[0]) * (b[3] - b[1])) / frame_area >= 0.015
+                    ]
+                    boxes = raw_boxes[keep] if keep else np.empty((0, 4))
+                    ids = [raw_ids[i] for i in keep]
+                    kxy_all = [raw_kxy[i] for i in keep]
+                    kcf_all = [raw_kcf[i] for i in keep]
                 else:
                     boxes = np.empty((0, 4), dtype=np.float32)
                     ids, kxy_all, kcf_all = [], [], []

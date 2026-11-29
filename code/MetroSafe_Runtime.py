@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-MetroSafe – Unified AI Runtime Package (MetroSafe_Runtime.py — Audited & Hardened V2.1)
+MetroSafe – Unified AI Runtime Package (MetroSafe_Runtime.py — V3.0 HIGH-PRECISION EDITION)
 Integrates all 6 Frozen MetroSafe AI Modules under a single Unified Event Schema (11 Fields)
 with Shared Perception Backbone Caching (yolo11s.pt & yolo11n-pose.pt), ByteTrack Reset,
 Pose Quality Gate for Fall/Fainting, Safe FPS Guards, and Full MP4 + CSV + JSON Output:
@@ -128,15 +128,63 @@ def _save_module_json(out_dir: Path, filename: str, payload: Dict[str, Any]) -> 
     return str(jp)
 
 
+
+
+# =============================================================================
+# SHARED HIGH-PRECISION FILTERS (V3.0)
+# =============================================================================
+MIN_PERSON_CONF = 0.50
+MIN_PERSON_AREA_RATIO = 0.015   # Reject tiny wall frames / distant ghost noise (<1.5% of frame)
+MIN_PERSON_HEIGHT_PX = 60.0     # Reject micro boxes (<60px tall)
+
+
+def is_valid_person_box(
+    box: np.ndarray,
+    frame_w: int,
+    frame_h: int,
+    conf: Optional[float] = None,
+    min_conf: float = MIN_PERSON_CONF,
+    min_area_ratio: float = MIN_PERSON_AREA_RATIO,
+    min_height_px: float = MIN_PERSON_HEIGHT_PX,
+) -> bool:
+    """Reject tiny wall-poster/reflection ghost detections and low-confidence boxes."""
+    if conf is not None and float(conf) < float(min_conf):
+        return False
+    bw = max(0.0, float(box[2] - box[0]))
+    bh = max(0.0, float(box[3] - box[1]))
+    if bh < float(min_height_px) or bw < 20.0:
+        return False
+    frame_area = max(1.0, float(frame_w * frame_h))
+    if (bw * bh) / frame_area < float(min_area_ratio):
+        return False
+    return True
+
+
+def _compute_roi_motion(prev_gray: Optional[np.ndarray], curr_gray: np.ndarray, box: np.ndarray) -> float:
+    """Mean absolute pixel intensity change inside bounding box (rejects static plastic bags/pillows)."""
+    if prev_gray is None:
+        return 0.0
+    h, w = curr_gray.shape[:2]
+    x1 = max(0, min(w - 1, int(box[0])))
+    y1 = max(0, min(h - 1, int(box[1])))
+    x2 = max(x1 + 1, min(w, int(box[2])))
+    y2 = max(y1 + 1, min(h, int(box[3])))
+    diff = cv2.absdiff(prev_gray[y1:y2, x1:x2], curr_gray[y1:y2, x1:x2])
+    return float(np.mean(diff))
+
+
 # =============================================================================
 # 1. FIRE & SMOKE DETECTOR WRAPPER (V3 FINAL)
 # =============================================================================
 class FireDetector:
-    VERSION = "V3_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
     CLASS_NAMES = {0: "SMOKE", 1: "FIRE"}
     IMG_SIZE = 640
-    FINAL_CONFIDENCE = 0.274
-    CONFIRM_SECONDS = 1.0
+    FINAL_CONFIDENCE = 0.45        # Base prediction threshold (fire >= 0.45, smoke >= 0.50)
+    FIRE_CONFIDENCE = 0.45
+    SMOKE_CONFIDENCE = 0.50
+    SMOKE_MOTION_THRESH = 2.8      # Rejects completely static gray/white objects (bags, pillows, walls)
+    CONFIRM_SECONDS = 2.5          # High-precision temporal confirmation window
     MAX_GAP_FRAMES = 3
 
     def __init__(self, camera_id: str = "CAM_01", use_onnx: bool = True, confidence: float = FINAL_CONFIDENCE):
@@ -254,6 +302,8 @@ class FireDetector:
         max_smoke_conf = 0.0
         debug_rows = []
         frame_idx = 0
+        prev_gray = None
+        smoke_motion_frames = 0
 
         try:
             while True:
@@ -261,20 +311,31 @@ class FireDetector:
                 if not ok:
                     break
                 sec = round(frame_idx / fps, 3)
+                curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
+                pred_conf = min(self.confidence, self.FIRE_CONFIDENCE, self.SMOKE_CONFIDENCE)
                 res = self.model.predict(
-                    source=frame, conf=self.confidence, imgsz=self.IMG_SIZE, device=self.device, verbose=False
+                    source=frame, conf=pred_conf, imgsz=self.IMG_SIZE, device=self.device, verbose=False
                 )[0]
 
                 hf = hs = False
                 if res.boxes is not None and len(res.boxes) > 0:
-                    for cid, cf in zip(res.boxes.cls.cpu().numpy().astype(int), res.boxes.conf.cpu().numpy()):
-                        if cid == 1:
+                    boxes_xyxy = res.boxes.xyxy.cpu().numpy()
+                    cls_ids = res.boxes.cls.cpu().numpy().astype(int)
+                    confs = res.boxes.conf.cpu().numpy()
+                    for box, cid, cf in zip(boxes_xyxy, cls_ids, confs):
+                        cf_f = float(cf)
+                        if cid == 1 and cf_f >= max(self.confidence, self.FIRE_CONFIDENCE):
                             hf = True
-                            max_fire_conf = max(max_fire_conf, float(cf))
-                        elif cid == 0:
-                            hs = True
-                            max_smoke_conf = max(max_smoke_conf, float(cf))
+                            max_fire_conf = max(max_fire_conf, cf_f)
+                        elif cid == 0 and cf_f >= max(self.confidence, self.SMOKE_CONFIDENCE):
+                            # Dynamic Smoke Motion Gate: real smoke drifts/expands; static bags/pillows do not
+                            motion_score = _compute_roi_motion(prev_gray, curr_gray, box)
+                            if motion_score >= self.SMOKE_MOTION_THRESH or cf_f >= 0.80:
+                                hs = True
+                                smoke_motion_frames += 1
+                                max_smoke_conf = max(max_smoke_conf, cf_f)
+                prev_gray = curr_gray
 
                 f_str, f_gap = (f_str + 1, 0) if hf else (0 if f_gap + 1 > self.MAX_GAP_FRAMES else f_str, f_gap + 1)
                 s_str, s_gap = (s_str + 1, 0) if hs else (0 if s_gap + 1 > self.MAX_GAP_FRAMES else s_str, s_gap + 1)
@@ -381,25 +442,29 @@ class FireDetector:
 # =============================================================================
 class FallStateV2_4:
     """
-    Causal Fall & Fainting State Machine (V2.4 Hardened):
-      - Bounded deque(maxlen=...) history to prevent memory leaks in 24/7 streams.
-      - Pose Quality Gate: requires valid torso keypoints (shoulders + hips >= 0.30)
-        to prevent box-only aspect-ratio false positives from overlapping commuters/bags.
-      - Temporary Keypoint Dropout Bridging: bridges brief keypoint occlusions (<= 0.4s)
-        ONLY if the track already had valid pose history and a horizontal/falling trajectory.
+    Causal Fall & Fainting State Machine (V3.0 High-Precision — Backward-Compatible Class Name):
+      - Full-Body Visibility Gate: requires lower-body keypoints (knees or ankles >= 0.35)
+        OR confirmed vertical standing-to-down height collapse (>= 35% drop from upright baseline),
+        eliminating false positives from close-up upper-body webcam shots (leaning/stretching in a chair).
+      - Floor-Level & Collapse Confirmation: requires torso <= 38 deg, sustained >= 2.0s confirmation,
+        and valid upright-to-horizontal transition or clear floor-level prone posture.
     """
     L_SHOULDER, R_SHOULDER = 5, 6
     L_HIP, R_HIP           = 11, 12
+    L_KNEE, R_KNEE         = 13, 14
+    L_ANKLE, R_ANKLE       = 15, 16
 
-    def __init__(self, fps: float):
+    def __init__(self, fps: float, confirm_sec: float = 2.0, down_sec: float = 4.5):
         self.fps = max(1.0, float(fps))
-        self.confirm_frames = max(3, int(round(1.1 * self.fps)))
-        self.down_frames = max(10, int(round(4.0 * self.fps)))
+        self.confirm_frames = max(6, int(round(confirm_sec * self.fps)))
+        self.down_frames = max(12, int(round(down_sec * self.fps)))
         self.max_pose_gap = max(3, int(round(0.40 * self.fps)))
-        self.hist: deque = deque(maxlen=max(60, int(round(3.0 * self.fps))))
+        self.hist: deque = deque(maxlen=max(90, int(round(4.0 * self.fps))))
+        self.upright_bh_baseline: float = 0.0
         self.fall_streak = 0
         self.down_streak = 0
         self.pose_valid_frames = 0
+        self.lower_body_valid_frames = 0
         self.pose_gap_frames = 0
         self.last_valid_angle = 90.0
         self.peak_pose_conf = 0.0
@@ -413,63 +478,86 @@ class FallStateV2_4:
         bw = max(1.0, float(box[2] - box[0]))
         bh = max(1.0, float(box[3] - box[1]))
         aspect = bw / bh
+        bh_norm = bh / max(1.0, float(frame_h))
 
         pose_ok = False
+        lower_body_ok = False
         sh_y = float("nan")
         hip_y = float("nan")
         torso_angle = 90.0
 
         if kxy is not None and kcf is not None and len(kcf) >= 13:
-            s_ok = kcf[self.L_SHOULDER] >= 0.30 and kcf[self.R_SHOULDER] >= 0.30
-            h_ok = kcf[self.L_HIP] >= 0.30 and kcf[self.R_HIP] >= 0.30
+            s_ok = kcf[self.L_SHOULDER] >= 0.40 and kcf[self.R_SHOULDER] >= 0.40
+            h_ok = kcf[self.L_HIP] >= 0.40 and kcf[self.R_HIP] >= 0.40
+            if len(kcf) >= 17:
+                knees_ok = (kcf[self.L_KNEE] >= 0.35) or (kcf[self.R_KNEE] >= 0.35)
+                ankles_ok = (kcf[self.L_ANKLE] >= 0.35) or (kcf[self.R_ANKLE] >= 0.35)
+                lower_body_ok = knees_ok or ankles_ok
             if s_ok and h_ok:
                 sh_mid = 0.5 * (kxy[self.L_SHOULDER] + kxy[self.R_SHOULDER])
                 hip_mid = 0.5 * (kxy[self.L_HIP] + kxy[self.R_HIP])
                 sh_y = float(sh_mid[1]) / max(1.0, float(frame_h))
                 hip_y = float(hip_mid[1]) / max(1.0, float(frame_h))
-                dx = abs(float(sh_mid[0] - hip_mid[0]))
-                dy = abs(float(sh_mid[1] - hip_mid[1]))
-                torso_angle = float(np.degrees(np.arctan2(dy, max(1e-3, dx))))
-                pose_ok = True
-                self.pose_valid_frames += 1
-                self.pose_gap_frames = 0
-                self.last_valid_angle = torso_angle
-                mean_kp_conf = float(np.mean([kcf[self.L_SHOULDER], kcf[self.R_SHOULDER], kcf[self.L_HIP], kcf[self.R_HIP]]))
-                self.peak_pose_conf = max(self.peak_pose_conf, mean_kp_conf)
+                # Reject hallucinated hip keypoints pinned to the very bottom edge (close-up crop)
+                if hip_y <= 0.96 or lower_body_ok:
+                    dx = abs(float(sh_mid[0] - hip_mid[0]))
+                    dy = abs(float(sh_mid[1] - hip_mid[1]))
+                    torso_angle = float(np.degrees(np.arctan2(dy, max(1e-3, dx))))
+                    pose_ok = True
+                    self.pose_valid_frames += 1
+                    if lower_body_ok:
+                        self.lower_body_valid_frames += 1
+                    self.pose_gap_frames = 0
+                    self.last_valid_angle = torso_angle
+                    mean_kp_conf = float(np.mean([kcf[self.L_SHOULDER], kcf[self.R_SHOULDER], kcf[self.L_HIP], kcf[self.R_HIP]]))
+                    self.peak_pose_conf = max(self.peak_pose_conf, mean_kp_conf)
+
+                    # Track upright standing height baseline when torso is vertical
+                    if torso_angle >= 60.0 and lower_body_ok:
+                        self.upright_bh_baseline = max(self.upright_bh_baseline * 0.995, bh_norm)
 
         if not pose_ok:
             self.pose_gap_frames += 1
 
-        self.hist.append({"sh_y": sh_y, "hip_y": hip_y, "aspect": aspect, "angle": torso_angle, "pose_ok": pose_ok})
-        lookback = min(len(self.hist) - 1, max(3, int(round(0.35 * self.fps))))
+        self.hist.append({
+            "sh_y": sh_y, "hip_y": hip_y, "aspect": aspect,
+            "angle": torso_angle, "bh_norm": bh_norm, "pose_ok": pose_ok, "lower_body_ok": lower_body_ok,
+        })
+        lookback = min(len(self.hist) - 1, max(3, int(round(0.45 * self.fps))))
 
         rapid_drop = False
         if lookback >= 3 and pose_ok:
             prev_hip = self.hist[-1 - lookback]["hip_y"]
-            if np.isfinite(prev_hip) and (hip_y - prev_hip) >= 0.08:
+            if np.isfinite(prev_hip) and (hip_y - prev_hip) >= 0.10:
                 rapid_drop = True
 
-        # Pose Quality Gate:
-        # 1) Primary: valid pose with horizontal torso (<= 42 deg).
-        # 2) Temporary keypoint dropout bridge: allow wide aspect (>= 1.35) ONLY if the track
-        #    already passed pose quality (>= 3 valid pose frames), dropout is brief (<= max_pose_gap),
-        #    and last known torso angle was already leaning/horizontal (<= 55 deg).
+        # Check true height collapse compared to upright baseline (>= 35% drop)
+        height_collapsed = (
+            self.upright_bh_baseline > 0.25 and bh_norm <= (0.65 * self.upright_bh_baseline)
+        )
+
+        # Full-body / context gate: require lower-body visibility so close-up webcam upper-body shots never fire
+        full_body_context = lower_body_ok or self.lower_body_valid_frames >= 5
+
         pose_gated_dropout_ok = (
             (not pose_ok)
-            and self.pose_valid_frames >= 3
+            and full_body_context
+            and self.pose_valid_frames >= 5
             and self.pose_gap_frames <= self.max_pose_gap
-            and self.last_valid_angle <= 55.0
-            and aspect >= 1.35
+            and self.last_valid_angle <= 48.0
+            and aspect >= 1.40
         )
-        horizontal_pose = (pose_ok and torso_angle <= 42.0) or pose_gated_dropout_ok
+        horizontal_pose = (pose_ok and full_body_context and torso_angle <= 38.0) or pose_gated_dropout_ok
 
-        if horizontal_pose and (rapid_drop or self.fall_streak > 0 or (pose_ok and aspect >= 1.30)):
+        fall_evidence = rapid_drop or height_collapsed or self.fall_streak > 0 or (pose_ok and lower_body_ok and aspect >= 1.35 and hip_y >= 0.50)
+
+        if horizontal_pose and fall_evidence:
             self.fall_streak += 1
-            if self.fall_streak >= self.confirm_frames and self.pose_valid_frames >= 3 and not self.fall_confirmed:
+            if self.fall_streak >= self.confirm_frames and self.pose_valid_frames >= 5 and not self.fall_confirmed:
                 self.fall_confirmed = True
                 self.first_fall_sec = round(t_sec, 3)
         else:
-            self.fall_streak = max(0, self.fall_streak - 1)
+            self.fall_streak = max(0, self.fall_streak - 2)
 
         if self.fall_confirmed and horizontal_pose:
             self.down_streak += 1
@@ -491,7 +579,7 @@ class FallStateV2_4:
 
 
 class FallDetector:
-    VERSION = "V2.4_FINAL"
+    VERSION = "V3.0_HIGH_PRECISION"
 
     def __init__(self, camera_id: str = "CAM_01", pose_weights: str = "yolo11n-pose.pt", shared_model: Optional[YOLO] = None):
         self.camera_id = camera_id
@@ -531,17 +619,20 @@ class FallDetector:
 
                 res = self.model.track(
                     frame, persist=True, tracker="bytetrack.yaml",
-                    classes=[0], conf=0.30, imgsz=640, device=self.device, verbose=False
+                    classes=[0], conf=MIN_PERSON_CONF, imgsz=640, device=self.device, verbose=False
                 )[0]
 
                 scene_status = "NORMAL"
                 if res.boxes is not None and len(res.boxes) > 0:
                     boxes = res.boxes.xyxy.cpu().numpy()
+                    confs = res.boxes.conf.cpu().numpy() if res.boxes.conf is not None else np.ones(len(boxes))
                     ids = res.boxes.id.cpu().numpy().astype(int) if res.boxes.id is not None else list(range(len(boxes)))
                     kxy_all = res.keypoints.xy.cpu().numpy() if res.keypoints is not None else [None] * len(ids)
                     kcf_all = res.keypoints.conf.cpu().numpy() if res.keypoints is not None else [None] * len(ids)
 
-                    for box, tid, kxy, kcf in zip(boxes, ids, kxy_all, kcf_all):
+                    for box, cf, tid, kxy, kcf in zip(boxes, confs, ids, kxy_all, kcf_all):
+                        if not is_valid_person_box(box, w, h, conf=float(cf)):
+                            continue
                         if tid not in states:
                             states[tid] = FallStateV2_4(fps)
                         st = states[tid].update(frame_idx, box, kxy, kcf, h)
@@ -905,6 +996,18 @@ class MetroSafeUnifiedRuntime:
             r = self.anomaly_harassment.process_video(vid_p, out_dir=out_root / "anomaly_harassment", save_video=save_videos)
             summaries["anomaly_harassment"] = r["summary"]
             all_events.extend(r["events"])
+
+        # Cross-Module Deduplication (V3.0): if PHYSICAL_ALTERCATION is confirmed,
+        # suppress overlapping HARASSMENT_ANOMALY alerts within +/- 5s to prevent duplicate alarm fatigue.
+        alt_times = [e.get("timestamp_sec") for e in all_events if e.get("event_type") == "PHYSICAL_ALTERCATION" and e.get("timestamp_sec") is not None]
+        if alt_times:
+            filtered_events = []
+            for e in all_events:
+                if e.get("event_type") == "HARASSMENT_ANOMALY" and e.get("timestamp_sec") is not None:
+                    if any(abs(float(e["timestamp_sec"]) - float(at)) <= 5.0 for at in alt_times):
+                        continue
+                filtered_events.append(e)
+            all_events = filtered_events
 
         all_events.sort(key=lambda e: (e.get("timestamp_sec") is None, e.get("timestamp_sec") or 0.0))
 
